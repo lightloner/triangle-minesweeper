@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triangle Minesweeper</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;padding:18px;background:#111;color:#eee;font:16px Tahoma,Arial,sans-serif}
+.game{max-width:1000px;margin:auto}
+.panel{background:#bdbdbd;color:#222;border:4px solid;border-color:#fff #666 #666 #fff;padding:8px;box-shadow:inset 1px 1px #eee}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.counter{background:#160000;color:#f22;font:bold 32px monospace;letter-spacing:2px;padding:3px 9px;min-width:82px;text-align:center;border:4px solid;border-color:#666 #eee #eee #666;text-shadow:0 0 4px red}
+.face{width:48px;height:48px;background:#bdbdbd;border:3px solid;border-color:white #666 #666 white;font-size:27px;cursor:pointer}
+.heading{display:flex;justify-content:space-between;gap:12px;margin:2px 3px 9px;font-size:14px}
+.boardframe{border:4px solid;border-color:#666 white white #666;background:#999;overflow:hidden}
+svg{display:block;width:100%;height:auto;touch-action:manipulation}
+.tile{cursor:pointer;stroke:#626262;stroke-width:1.15;stroke-linejoin:miter}
+.tile.closed{fill:#858585}
+.tile.opened{fill:#c8c8c8;stroke:#999}
+.num{font: bold 18px Tahoma,Arial,sans-serif;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.action{background:#bdbdbd;color:#111;border:3px solid;border-color:white #666 #666 white;padding:8px 14px;font:15px Tahoma;cursor:pointer}
+.action:active,.face:active{border-color:#666 white white #666}
+.help{margin-left:auto;color:#aaa;font-size:13px}
+.solver{margin-top:12px;background:#bdbdbd;color:#222;border:2px inset #eee;padding:8px;font-size:13px}
+.note{color:#aaa;font-size:12px;margin-top:8px;line-height:1.5}
+@media(max-width:600px){body{padding:7px}.counter{font-size:25px;min-width:70px}.heading{font-size:12px}.help{width:100%;margin-left:0}}
+</style>
+</head>
+<body>
+<main class="game">
+ <div class="panel top">
+  <div class="counter" id="mines">018</div>
+  <button class="face" id="face" aria-label="Новая игра">🙂</button>
+  <div class="counter" id="time">000</div>
+ </div>
+ <section class="panel">
+  <div class="heading"><span>TRIANGLE MINESWEEPER</span><span id="status">Найди все мины!</span></div>
+  <div class="boardframe"><svg id="board" viewBox="0 0 720 410" aria-label="Игровое поле"></svg></div>
+ </section>
+ <div class="actions">
+  <button class="action" id="easy">Новичок</button>
+  <button class="action" id="medium">Любитель</button>
+  <button class="action" id="reset">Новая игра</button>
+  <span class="help">ЛКМ — открыть · ПКМ — флажок</span>
+ </div>
+ <div class="solver" id="solver">ⓘ Первый ход безопасен. После него раскладка проверяется на логическую решаемость.</div>
+ <div class="note">Классический режим: открывай клетки, отмечай мины флажками и старайся пройти поле без угадывания. Цифра показывает количество мин среди треугольников, касающихся клетки стороной или вершиной (до 12 соседей).</div>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),svg=$('board'),NS='http://www.w3.org/2000/svg';
+let rows=8,cols=9,mineTotal=18,cells=[],started=false,ended=false,seconds=0,timer=null,flags=0,revealed=0;
+const side=42,h=side*Math.sqrt(3)/2;
+const numColors={1:'#0000cc',2:'#008000',3:'#e00000',4:'#000080',5:'#800000',6:'#008080',7:'#111',8:'#666'};
+const el=(tag,attrs,parent)=>{const e=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);parent.appendChild(e);return e};
+const point=(i,j)=>[i*side+j*side/2,j*h];
+const vertexKey=v=>v[0]+','+v[1];
+
+function paint(c){
+ c.poly.setAttribute('class','tile '+(c.open?'opened':'closed'));
+ if(c.mine&&c.open)c.poly.setAttribute('fill','#e77');else c.poly.removeAttribute('fill');
+ c.label.textContent=c.flag?'⚑':c.open?(c.mine?'✹':(c.n||'')):'';
+ c.label.setAttribute('fill',c.flag?'#d00000':c.mine?'#d00000':numColors[c.n]||'#111');
+ c.group.querySelectorAll('.bevel').forEach(e=>e.remove());
+ if(!c.open){
+  const p=c.verts.map(v=>point(...v));
+  // Classic raised-cell bevel: bright upper edges, dark lower edge.
+  [[p[0],p[1],'#dedede'],[p[0],p[2],'#c9c9c9'],[p[1],p[2],'#555']].forEach(([a,b,color])=>
+   el('path',{class:'bevel',d:`M${a[0]},${a[1]} L${b[0]},${b[1]}`,fill:'none',stroke:color,'stroke-width':'2.2','pointer-events':'none'},c.group));
+ }
+}
+function setup(r=8,c=9,m=18){
+ rows=r;cols=c;mineTotal=m;cells=[];started=false;ended=false;seconds=0;flags=0;revealed=0;
+ clearInterval(timer);timer=null;svg.innerHTML='';
+ const W=(cols+rows/2)*side,H=rows*h;
+ // Keep only whole triangles fully inside the rectangular play area.
+ for(let j=0;j<rows;j++){
+  for(let i=-Math.ceil(rows/2)-2;i<cols+Math.ceil(rows/2)+2;i++){
+   const candidates=[[[i,j],[i+1,j],[i,j+1]],[[i+1,j],[i,j+1],[i+1,j+1]]];
+   for(const verts of candidates){
+    const p=verts.map(v=>point(...v));
+    if(!p.every(([x,y])=>x>=-0.001&&x<=W+0.001&&y>=-0.001&&y<=H+0.001))continue;
+    cells.push({id:cells.length,verts,mine:false,open:false,flag:false,n:0});
+   }
+  }
+ }
+ const vertexMap=new Map();
+ cells.forEach(c=>c.verts.forEach(v=>{const k=vertexKey(v);if(!vertexMap.has(k))vertexMap.set(k,[]);vertexMap.get(k).push(c.id)}));
+ cells.forEach(c=>{
+  const adjacent=new Set();
+  c.verts.forEach(v=>(vertexMap.get(vertexKey(v))||[]).forEach(id=>{if(id!==c.id)adjacent.add(id)}));
+  c.neighbors=[...adjacent];
+ });
+ svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+ svg.setAttribute('preserveAspectRatio','none');
+ cells.forEach(c=>{
+  const p=c.verts.map(v=>point(...v));
+  c.group=el('g',{},svg);
+  c.poly=el('polygon',{points:p.map(v=>v.join(',')).join(' '),class:'tile closed'},c.group);
+  c.cx=p.reduce((a,v)=>a+v[0],0)/3;c.cy=p.reduce((a,v)=>a+v[1],0)/3;
+  c.label=el('text',{x:c.cx,y:c.cy+1,class:'num'},c.group);
+  c.poly.addEventListener('click',()=>reveal(c.id));
+  c.poly.addEventListener('contextmenu',ev=>{ev.preventDefault();toggleFlag(c.id)});
+  paint(c);
+ });
+ $('face').textContent='🙂';$('status').textContent='Найди все мины!';
+ $('solver').textContent='ⓘ Первый ход безопасен. После него раскладка проверяется на логическую решаемость.';
+ update();
+}
+function flood(start){
+ const queue=[start],seen=new Set();
+ while(queue.length){
+  const c=queue.shift();
+  if(seen.has(c.id)||c.open||c.flag||c.mine)continue;
+  seen.add(c.id);c.open=true;revealed++;paint(c);
+  if(c.n===0)c.neighbors.forEach(id=>{if(!seen.has(id))queue.push(cells[id])});
+ }
+}
+// Constraint propagation: zero/full constraints and pairwise subset differences.
+function logicallySolvable(firstId){
+ const opened=new Set(),knownMines=new Set();
+ function expand(id){
+  const q=[id];
+  while(q.length){
+   const c=cells[q.shift()];
+   if(opened.has(c.id)||knownMines.has(c.id)||c.mine)continue;
+   opened.add(c.id);
+   if(c.n===0)c.neighbors.forEach(n=>{if(!opened.has(n))q.push(n)});
+  }
+ }
+ expand(firstId);
+ for(let pass=0;pass<cells.length*3;pass++){
+  const constraints=[];
+  for(const id of opened){
+   const c=cells[id],unknown=c.neighbors.filter(n=>!opened.has(n)&&!knownMines.has(n));
+   const count=c.n-c.neighbors.filter(n=>knownMines.has(n)).length;
+   if(unknown.length)constraints.push({ids:new Set(unknown),n:count});
+  }
+  let changed=false;
+  for(const q of constraints){
+   if(q.n===0)for(const id of q.ids)if(!opened.has(id)){expand(id);changed=true}
+   if(q.n===q.ids.size)for(const id of q.ids)if(!knownMines.has(id)){knownMines.add(id);changed=true}
+  }
+  const snapshot=constraints.slice();
+  for(const a of snapshot)for(const b of snapshot){
+   if(a===b||a.ids.size>=b.ids.size)continue;
+   if(![...a.ids].every(id=>b.ids.has(id)))continue;
+   const diff=[...b.ids].filter(id=>!a.ids.has(id)),n=b.n-a.n;
+   if(n<0||n>diff.length)continue;
+   if(n===0)for(const id of diff)if(!opened.has(id)){expand(id);changed=true}
+   if(n===diff.length)for(const id of diff)if(!knownMines.has(id)){knownMines.add(id);changed=true}
+  }
+  if(opened.size+knownMines.size===cells.length)return true;
+  if(!changed)return false;
+ }
+ return opened.size+knownMines.size===cells.length;
+}
+function generate(first){
+ const pool=cells.filter(c=>c.id!==first.id);
+ for(let attempt=0;attempt<7000;attempt++){
+  cells.forEach(c=>{c.mine=false;c.n=0});
+  const shuffled=pool.slice();
+  for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]]}
+  shuffled.slice(0,mineTotal).forEach(c=>c.mine=true);
+  cells.forEach(c=>c.n=c.neighbors.filter(id=>cells[id].mine).length);
+  if(logicallySolvable(first.id))return true;
+ }
+ return false;
+}
+function reveal(id){
+ if(ended)return;
+ const c=cells[id];if(c.open||c.flag)return;
+ if(!started){
+  if(!generate(c)){
+   $('solver').textContent='Не удалось подобрать решаемую раскладку. Нажми «Новая игра» и попробуй снова.';
+   return;
+  }
+  started=true;
+  $('solver').textContent='✓ Раскладка проверена: решается логическими выводами без угадывания (в рамках встроенного решателя).';
+  timer=setInterval(()=>{if(!ended){seconds++;update()}},1000);
+ }
+ if(c.mine){
+  c.open=true;ended=true;clearInterval(timer);
+  cells.filter(x=>x.mine).forEach(x=>{x.open=true;paint(x)});
+  paint(c);$('face').textContent='😵';$('status').textContent='БУМ! Проигрыш';
+  $('solver').textContent='Игра окончена. Нажми на смайлик, чтобы начать заново.';
+  return;
+ }
+ flood(c);
+ if(revealed===cells.filter(x=>!x.mine).length){
+  ended=true;clearInterval(timer);$('face').textContent='😎';$('status').textContent='ПОБЕДА!';
+  $('solver').textContent='Победа! Все безопасные треугольники открыты.';
+ }
+ update();
+}
+function toggleFlag(id){
+ if(ended)return;const c=cells[id];if(c.open)return;
+ c.flag=!c.flag;flags+=c.flag?1:-1;paint(c);update();
+}
+function update(){
+ $('mines').textContent=String(Math.max(-99,mineTotal-flags)).padStart(3,'0');
+ $('time').textContent=String(Math.min(999,seconds)).padStart(3,'0');
+}
+$('face').addEventListener('click',()=>setup(rows,cols,mineTotal));
+$('reset').addEventListener('click',()=>setup(rows,cols,mineTotal));
+$('easy').addEventListener('click',()=>setup(7,8,14));
+$('medium').addEventListener('click',()=>setup(9,10,24));
+setup();
+})();
+</script>
+</body>
+</html>
